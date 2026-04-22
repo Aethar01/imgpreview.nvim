@@ -12,6 +12,12 @@ local function b64(data)
   return vim.base64.encode(data)
 end
 
+local function take_next_id(field)
+  local value = M[field]
+  M[field] = value + 1
+  return value
+end
+
 local function write_stdout(data)
   if vim.api.nvim_ui_send then
     local ok = pcall(vim.api.nvim_ui_send, data)
@@ -95,25 +101,15 @@ function M.setup(config)
 end
 
 function M.next_ids()
-  local image_id = M.next_image_id
-  M.next_image_id = M.next_image_id + 1
-
-  local placement_id = M.next_placement_id
-  M.next_placement_id = M.next_placement_id + 1
-
-  return image_id, placement_id
+  return take_next_id("next_image_id"), take_next_id("next_placement_id")
 end
 
 function M.next_image_id_value()
-  local image_id = M.next_image_id
-  M.next_image_id = M.next_image_id + 1
-  return image_id
+  return take_next_id("next_image_id")
 end
 
 function M.next_placement_id_value()
-  local placement_id = M.next_placement_id
-  M.next_placement_id = M.next_placement_id + 1
-  return placement_id
+  return take_next_id("next_placement_id")
 end
 
 function M.send(control, payload)

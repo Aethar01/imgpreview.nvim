@@ -45,6 +45,12 @@ local function wininfo(winid)
   }
 end
 
+local function source_window_ready(bufnr, winid)
+  return vim.api.nvim_buf_is_valid(bufnr)
+    and vim.api.nvim_win_is_valid(winid)
+    and vim.api.nvim_win_get_buf(winid) == bufnr
+end
+
 local function preview_size(path, max_width_cells, max_height_rows)
   local dims = image.dimensions(path) or { width = 1, height = 1 }
   local width_cells = math.max(M.config.inline.min_width_cells, math.min(max_width_cells, dims.width))
@@ -142,8 +148,20 @@ local function same_match(left, right)
     and left.end_col == right.end_col
 end
 
+local function current_match_still_hovered(bufnr, expected_match)
+  return same_match(expected_match, hovered_match(bufnr))
+end
+
 local function place_image(cached, path, placement_id, row, col, width_cells, height_rows, z_index)
   protocol.transmit_and_place_file(cached.image_id, placement_id, path, row, col, width_cells, height_rows, 1, z_index)
+end
+
+local function validate_render_source(bufnr, winid, match)
+  if not source_window_ready(bufnr, winid) then
+    return false
+  end
+
+  return current_match_still_hovered(bufnr, match)
 end
 
 local function render_inline_match(match, bufnr, winid)
@@ -151,11 +169,7 @@ local function render_inline_match(match, bufnr, winid)
     return
   end
 
-  if not vim.api.nvim_buf_is_valid(bufnr) or not vim.api.nvim_win_is_valid(winid) then
-    return
-  end
-
-  if vim.api.nvim_win_get_buf(winid) ~= bufnr then
+  if not source_window_ready(bufnr, winid) then
     return
   end
 
@@ -215,13 +229,7 @@ function M.render_hovered_inline()
     if not supported then
       return
     end
-    if not vim.api.nvim_buf_is_valid(bufnr) or not vim.api.nvim_win_is_valid(winid) then
-      return
-    end
-    if vim.api.nvim_win_get_buf(winid) ~= bufnr then
-      return
-    end
-    if not same_match(match, hovered_match(bufnr)) then
+    if not validate_render_source(bufnr, winid, match) then
       return
     end
 
@@ -250,6 +258,69 @@ local function rect_fits(row, col, max_row, max_col)
   return row >= 0 and row <= max_row and col >= 0 and col <= max_col
 end
 
+local function scaled_popup_height(base_width, base_height, width)
+  return math.max(1, math.ceil(base_height * (width / base_width)))
+end
+
+local function popup_candidate_positions(anchor, source_row, cursor_col, total_width, total_height)
+  if anchor == "center" then
+    return {
+      { row = source_row - math.floor(total_height / 2), col = cursor_col - math.floor(total_width / 2) },
+      { row = source_row - total_height, col = cursor_col + 1 },
+      { row = source_row + 1, col = cursor_col + 1 },
+      { row = source_row - total_height, col = cursor_col - total_width },
+      { row = source_row + 1, col = cursor_col - total_width },
+    }
+  end
+
+  if anchor == "top-left" then
+    return {
+      { row = source_row + 1, col = cursor_col + 1 },
+      { row = source_row + 1, col = cursor_col - total_width },
+      { row = source_row - total_height, col = cursor_col + 1 },
+      { row = source_row - total_height, col = cursor_col - total_width },
+    }
+  end
+
+  return {
+    { row = source_row - total_height, col = cursor_col + 1 },
+    { row = source_row - total_height, col = cursor_col - total_width },
+    { row = source_row + 1, col = cursor_col + 1 },
+    { row = source_row + 1, col = cursor_col - total_width },
+  }
+end
+
+local function fallback_popup_position(source_row, source_col, source_end_col, cursor_col, total_width, total_height, max_row, max_col)
+  local right_col = math.max(source_end_col + 2, cursor_col + 1)
+  if right_col + total_width - 1 <= vim.o.columns then
+    return clamp(source_row, 0, max_row), clamp(right_col - 1, 0, max_col)
+  end
+
+  local left_col = math.min(source_col - total_width - 1, cursor_col - total_width)
+  if left_col >= 0 then
+    return clamp(source_row, 0, max_row), clamp(left_col, 0, max_col)
+  end
+
+  return clamp(source_row - total_height, 0, max_row), clamp(cursor_col + 1, 0, max_col)
+end
+
+local function fit_popup_near_cursor(anchor, source_row, cursor_col, width_cells, height_rows, border_pad, min_width_cells)
+  for candidate_width = width_cells, min_width_cells, -1 do
+    local candidate_height = scaled_popup_height(width_cells, height_rows, candidate_width)
+    local total_width = candidate_width + border_pad * 2
+    local total_height = candidate_height + border_pad * 2
+    local max_col = math.max(0, vim.o.columns - total_width)
+    local max_row = math.max(0, vim.o.lines - total_height - 1)
+    local candidates = popup_candidate_positions(anchor, source_row, cursor_col, total_width, total_height)
+
+    for _, candidate in ipairs(candidates) do
+      if rect_fits(candidate.row, candidate.col, max_row, max_col) then
+        return candidate.row, candidate.col, candidate_width, candidate_height
+      end
+    end
+  end
+end
+
 local function popup_geometry(width_cells, height_rows, winid, match)
   local border_pad = popup_border_padding(M.config.popup.border)
   local total_width = width_cells + border_pad * 2
@@ -273,55 +344,36 @@ local function popup_geometry(width_cells, height_rows, winid, match)
       local cursor_col = info.wincol + info.textoff + vim.fn.strdisplaywidth(before_cursor)
 
       local anchor = M.config.popup.cursor_anchor or "bottom-left"
-      local candidates = {}
-
-      if anchor == "center" then
-        candidates = {
-          { row = source_row - math.floor(total_height / 2), col = cursor_col - math.floor(total_width / 2) },
-          { row = source_row - total_height, col = cursor_col + 1 },
-          { row = source_row + 1, col = cursor_col + 1 },
-          { row = source_row - total_height, col = cursor_col - total_width },
-          { row = source_row + 1, col = cursor_col - total_width },
-        }
-      elseif anchor == "top-left" then
-        candidates = {
-          { row = source_row + 1, col = cursor_col + 1 },
-          { row = source_row + 1, col = cursor_col - total_width },
-          { row = source_row - total_height, col = cursor_col + 1 },
-          { row = source_row - total_height, col = cursor_col - total_width },
-        }
-      else
-        candidates = {
-          { row = source_row - total_height, col = cursor_col + 1 },
-          { row = source_row - total_height, col = cursor_col - total_width },
-          { row = source_row + 1, col = cursor_col + 1 },
-          { row = source_row + 1, col = cursor_col - total_width },
-        }
+      local row, col, fitted_width, fitted_height = fit_popup_near_cursor(
+        anchor,
+        source_row,
+        cursor_col,
+        width_cells,
+        height_rows,
+        border_pad,
+        M.config.popup.min_width_cells
+      )
+      if row and col then
+        return row, col, border_pad, fitted_width, fitted_height
       end
 
-      for _, candidate in ipairs(candidates) do
-        if rect_fits(candidate.row, candidate.col, max_row, max_col) then
-          return candidate.row, candidate.col, border_pad
-        end
-      end
-
-      local right_col = math.max(source_end_col + 2, cursor_col + 1)
-      if right_col + total_width - 1 <= vim.o.columns then
-        return clamp(source_row, 0, max_row), clamp(right_col - 1, 0, max_col), border_pad
-      end
-
-      local left_col = math.min(source_col - total_width - 1, cursor_col - total_width)
-      if left_col >= 0 then
-        return clamp(source_row, 0, max_row), clamp(left_col, 0, max_col), border_pad
-      end
-
-      return clamp(source_row - total_height, 0, max_row), clamp(cursor_col + 1, 0, max_col), border_pad
+      row, col = fallback_popup_position(
+        source_row,
+        source_col,
+        source_end_col,
+        cursor_col,
+        total_width,
+        total_height,
+        max_row,
+        max_col
+      )
+      return row, col, border_pad, width_cells, height_rows
     end
   end
 
   local row = math.floor((vim.o.lines - total_height) / 2)
   local col = math.floor((vim.o.columns - total_width) / 2)
-  return clamp(row, 0, max_row), clamp(col, 0, max_col), border_pad
+  return clamp(row, 0, max_row), clamp(col, 0, max_col), border_pad, width_cells, height_rows
 end
 
 local function popup_lines(height_rows, width_cells)
@@ -345,13 +397,7 @@ function M.render_hovered_popup()
     if not supported then
       return
     end
-    if not vim.api.nvim_buf_is_valid(bufnr) or not vim.api.nvim_win_is_valid(winid) then
-      return
-    end
-    if vim.api.nvim_win_get_buf(winid) ~= bufnr then
-      return
-    end
-    if not same_match(match, hovered_match(bufnr)) then
+    if not validate_render_source(bufnr, winid, match) then
       return
     end
 
@@ -361,18 +407,18 @@ function M.render_hovered_popup()
     local width_cells, height_rows = preview_size(match.path, M.config.popup.max_width_cells, M.config.popup.max_height_rows)
     width_cells = math.max(width_cells, M.config.popup.min_width_cells)
 
+    local row, col, border_pad, popup_width, popup_height = popup_geometry(width_cells, height_rows, winid, match)
+
     local popup_buf = vim.api.nvim_create_buf(false, true)
     vim.bo[popup_buf].bufhidden = "wipe"
-    vim.api.nvim_buf_set_lines(popup_buf, 0, -1, false, popup_lines(height_rows, width_cells))
-
-    local row, col, border_pad = popup_geometry(width_cells, height_rows, winid, match)
+    vim.api.nvim_buf_set_lines(popup_buf, 0, -1, false, popup_lines(popup_height, popup_width))
 
     local popup_win = vim.api.nvim_open_win(popup_buf, false, {
       relative = "editor",
       row = row,
       col = col,
-      width = width_cells,
-      height = height_rows,
+      width = popup_width,
+      height = popup_height,
       style = "minimal",
       border = M.config.popup.border,
       focusable = false,
@@ -380,7 +426,7 @@ function M.render_hovered_popup()
 
     local pos = vim.fn.win_screenpos(popup_win)
     local placement_id = protocol.next_placement_id_value()
-    place_image(cached, match.path, placement_id, pos[1] + border_pad, pos[2] + border_pad, width_cells, height_rows, 1)
+    place_image(cached, match.path, placement_id, pos[1] + border_pad, pos[2] + border_pad, popup_width, popup_height, 1)
 
     M.cache.popup = {
       buf = popup_buf,
@@ -424,10 +470,7 @@ local function rerender_popup()
   clear_all()
 
   vim.schedule(function()
-    if not vim.api.nvim_buf_is_valid(bufnr) or not vim.api.nvim_win_is_valid(winid) then
-      return
-    end
-    if vim.api.nvim_win_get_buf(winid) ~= bufnr then
+    if not source_window_ready(bufnr, winid) then
       return
     end
     local current = vim.api.nvim_win_get_cursor(winid)

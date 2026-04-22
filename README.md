@@ -126,14 +126,3 @@ Option reference:
 | `popup.position` | `"center"` or `"cursor"` | Popup placement mode. Use `"center"` to center the preview on screen, or `"cursor"` to place it near the hovered image path. |
 | `popup.cursor_anchor` | `"bottom-left"` or `"center"` | Preferred popup direction when `popup.position = "cursor"`. `"bottom-left"` prefers rendering below and to the right of the cursor, while `"center"` first tries to center the popup around the cursor before falling back to nearby positions. |
 | `supported_extensions` | `table<string, boolean>` | Map of allowed local image file extensions. Set an entry to `false` to disable it or add more extensions with `true`. |
-
-Example cursor-positioned popup configuration:
-
-```lua
-require("imgpreview").setup({
-  popup = {
-    position = "cursor",
-    cursor_anchor = "center",
-  },
-})
-```

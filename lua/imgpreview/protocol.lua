@@ -2,6 +2,7 @@ local M = {
   warned = false,
   next_image_id = 1,
   next_placement_id = 1,
+  tmux_status_position = nil,
   config = {
     warn_on_unsupported_terminal = true,
     force_terminal_support = nil,
@@ -31,6 +32,62 @@ local function write_stdout(data)
     io.stdout:flush()
   end)
   return ok
+end
+
+local function running_inside_tmux()
+  return vim.env.TMUX ~= nil and vim.env.TMUX ~= ""
+end
+
+local function wrap_for_tmux_passthrough(data)
+  if not running_inside_tmux() then
+    return data
+  end
+
+  return "\27Ptmux;" .. data:gsub("\27", "\27\27") .. "\27\\"
+end
+
+local function detect_tmux_status_position()
+  if not running_inside_tmux() then
+    return nil
+  end
+
+  if M.tmux_status_position ~= nil then
+    return M.tmux_status_position
+  end
+
+  local ok, result = pcall(vim.fn.system, {
+    "tmux",
+    "display-message",
+    "-p",
+    "#{?status,#{status-position},off}",
+  })
+
+  if not ok then
+    M.tmux_status_position = false
+    return nil
+  end
+
+  if vim.v.shell_error ~= 0 then
+    M.tmux_status_position = false
+    return nil
+  end
+
+  local position = vim.trim(result)
+  if position == "top" or position == "bottom" or position == "off" then
+    M.tmux_status_position = position
+    return position
+  end
+
+  M.tmux_status_position = false
+  return nil
+end
+
+local function adjust_row_for_terminal(row)
+  if detect_tmux_status_position() == "top" then
+    return row + 1
+  end
+
+  return row
 end
 
 local function warn_unsupported_once()
@@ -98,6 +155,7 @@ end
 function M.setup(config)
   M.config = vim.tbl_deep_extend("force", {}, M.config, config or {})
   M.warned = false
+  M.tmux_status_position = nil
 end
 
 function M.next_ids()
@@ -113,7 +171,7 @@ function M.next_placement_id_value()
 end
 
 function M.send(control, payload)
-  return write_stdout(apc(control, payload))
+  return write_stdout(wrap_for_tmux_passthrough(apc(control, payload)))
 end
 
 function M.transmit_file(image_id, path, quiet)
@@ -122,7 +180,7 @@ function M.transmit_file(image_id, path, quiet)
 end
 
 function M.transmit_and_place_file(image_id, placement_id, path, row, col, width_cells, height_rows, quiet, z_index)
-  local cursor = string.format("\27[%d;%dH", row, col)
+  local cursor = string.format("\27[%d;%dH", adjust_row_for_terminal(row), col)
   local payload = b64(path)
   local control = string.format(
     "a=T,i=%d,p=%d,t=f,f=100,c=%d,r=%d,C=1,q=%d,z=%d",
@@ -133,11 +191,11 @@ function M.transmit_and_place_file(image_id, placement_id, path, row, col, width
     quiet or 1,
     z_index or 0
   )
-  return write_stdout(with_saved_cursor(cursor .. apc(control, payload)))
+  return write_stdout(wrap_for_tmux_passthrough(with_saved_cursor(cursor .. apc(control, payload))))
 end
 
 function M.place(image_id, placement_id, row, col, width_cells, height_rows, z_index)
-  local cursor = string.format("\27[%d;%dH", row, col)
+  local cursor = string.format("\27[%d;%dH", adjust_row_for_terminal(row), col)
   local control = string.format(
     "a=p,i=%d,p=%d,c=%d,r=%d,C=1,q=1,z=%d",
     image_id,
@@ -146,7 +204,7 @@ function M.place(image_id, placement_id, row, col, width_cells, height_rows, z_i
     height_rows,
     z_index or 0
   )
-  return write_stdout(with_saved_cursor(cursor .. apc(control, "")))
+  return write_stdout(wrap_for_tmux_passthrough(with_saved_cursor(cursor .. apc(control, ""))))
 end
 
 function M.delete_placement(image_id, placement_id)

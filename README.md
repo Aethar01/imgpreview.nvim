@@ -12,11 +12,18 @@ Preview local image files inside Neovim using the Kitty graphics protocol.
 
 - A terminal with Kitty graphics protocol support
 
-Currently detected terminals include:
+Currently detected terminal setups include:
 
 - Kitty
 - Ghostty
 - WezTerm
+- tmux running inside Kitty, Ghostty, or WezTerm
+
+For tmux, passthrough must be enabled:
+
+```tmux
+set -g allow-passthrough on
+```
 
 If your terminal supports the protocol but is not detected automatically, you can set `force_terminal_support = true`.
 

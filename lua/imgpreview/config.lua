@@ -18,7 +18,7 @@ M.defaults = {
     max_height_rows = 20,
     min_width_cells = 20,
     border = "rounded",
-    position = "center",
+    position = "cursor",
     cursor_anchor = "bottom-left",
   },
   supported_extensions = {

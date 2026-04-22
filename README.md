@@ -88,7 +88,7 @@ require("imgpreview").setup({
     max_height_rows = 20,
     min_width_cells = 20,
     border = "rounded",
-    position = "center",
+    position = "cursor",
     cursor_anchor = "bottom-left",
   },
   supported_extensions = {
@@ -101,6 +101,37 @@ require("imgpreview").setup({
     tif = true,
     tiff = true,
     avif = true,
+  },
+})
+```
+
+Option reference:
+
+- `cell_width_to_height_ratio`: Controls the image aspect-ratio correction from terminal cells to image pixels. Increase it if previews look too tall, decrease it if they look too short.
+- `transport`: Kitty graphics transport mode. Current implementation uses file transport, so this should stay `"file"`.
+- `warn_on_unsupported_terminal`: Shows a warning once when the current terminal does not appear to support the Kitty graphics protocol.
+- `force_terminal_support`: Overrides terminal detection. Set to `true` to force-enable rendering, or `false` to force-disable it.
+- `inline.max_width_cells`: Maximum inline preview width in terminal cells.
+- `inline.max_height_rows`: Maximum inline preview height in terminal rows.
+- `inline.min_width_cells`: Minimum inline preview width in terminal cells.
+- `inline.position`: Inline placement strategy. Current behavior renders the preview below the matched path, so this should remain `"below"`.
+- `inline.top_padding_rows`: Adds blank rows above the inline image.
+- `inline.gutter_padding`: Adds extra horizontal spacing before the inline image.
+- `popup.max_width_cells`: Maximum popup preview width in terminal cells.
+- `popup.max_height_rows`: Maximum popup preview height in terminal rows.
+- `popup.min_width_cells`: Minimum popup preview width in terminal cells.
+- `popup.border`: Border style passed to `nvim_open_win()` for the popup window, for example `"rounded"` or `"single"`.
+- `popup.position`: Popup placement mode. Use `"center"` to center the preview on screen, or `"cursor"` to place it near the hovered image path.
+- `popup.cursor_anchor`: Preferred popup direction when `popup.position = "cursor"`. `"bottom-left"` prefers rendering below and to the right of the cursor, while `"center"` first tries to center the popup around the cursor before falling back to nearby positions.
+- `supported_extensions`: Map of allowed local image file extensions. Set an entry to `false` to disable it or add more extensions with `true`.
+
+Example cursor-positioned popup configuration:
+
+```lua
+require("imgpreview").setup({
+  popup = {
+    position = "cursor",
+    cursor_anchor = "center",
   },
 })
 ```

@@ -186,6 +186,7 @@ end
 
 local function clear_all()
   M.cache.render_serial = M.cache.render_serial + 1
+  png.cancel()
   clear_inline()
   clear_popup()
 end

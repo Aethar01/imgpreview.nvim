@@ -51,48 +51,75 @@ local function source_window_ready(bufnr, winid)
     and vim.api.nvim_win_get_buf(winid) == bufnr
 end
 
-local cell_aspect = nil
+local DEFAULT_CELL_ASPECT = 0.5
+local cell_aspect = DEFAULT_CELL_ASPECT
 
-local function current_cell_aspect()
-  return cell_aspect or M.config.cell_width_to_height_ratio or 0.5
+local ffi_ok, ffi = pcall(require, "ffi")
+if ffi_ok then
+  pcall(ffi.cdef, [[
+    struct imgpreview_winsize {
+      unsigned short ws_row;
+      unsigned short ws_col;
+      unsigned short ws_xpixel;
+      unsigned short ws_ypixel;
+    };
+    int ioctl(int fd, unsigned long request, ...);
+    int open(const char *path, int oflag, ...);
+    int close(int fd);
+  ]])
 end
 
-local function query_cell_aspect()
-  if not vim.tty or type(vim.tty.request) ~= "function" then
-    return
+local TIOCGWINSZ = vim.fn.has("mac") == 1 and 0x40087468 or 0x5413
+
+local function detect_cell_aspect()
+  if not ffi_ok or vim.fn.has("win32") == 1 then
+    return nil
   end
-  local has_tty = false
-  for _, ui in ipairs(vim.api.nvim_list_uis()) do
-    if ui.stdout_tty then
-      has_tty = true
-      break
+  local ws = ffi.new("struct imgpreview_winsize")
+  local function check_fd(fd)
+    if ffi.C.ioctl(fd, TIOCGWINSZ, ws) == 0 and ws.ws_col > 0 and ws.ws_row > 0 and ws.ws_xpixel > 0 and ws.ws_ypixel > 0 then
+      return (ws.ws_xpixel / ws.ws_col) / (ws.ws_ypixel / ws.ws_row)
     end
   end
-  if not has_tty then
-    return
-  end
-  vim.tty.request("\027[16t", { timeout = 300 }, function(resp)
-    local ch, cw = resp:match("^\027%[6;(%d+);(%d+)t$")
-    if ch and cw then
-      local h, w = tonumber(ch), tonumber(cw)
-      if h and w and h > 0 and w > 0 then
-        cell_aspect = w / h
-      end
-      return true
+  for _, fd in ipairs({ 1, 2, 0 }) do
+    local ratio = check_fd(fd)
+    if ratio then
+      return ratio
     end
-  end)
+  end
+  local fd = ffi.C.open("/dev/tty", 0)
+  if fd >= 0 then
+    local ratio = check_fd(fd)
+    ffi.C.close(fd)
+    return ratio
+  end
+end
+
+local function refresh_cell_aspect()
+  local detected = detect_cell_aspect()
+  if detected then
+    cell_aspect = detected
+  end
+end
+
+local function current_cell_aspect()
+  local configured = M.config and M.config.cell_width_to_height_ratio
+  if type(configured) == "number" and configured > 0 then
+    return configured
+  end
+  return cell_aspect
 end
 
 local function preview_size(data, max_width_cells, max_height_rows)
   local dims = png.dimensions(data)
   local aspect = current_cell_aspect()
   local w_from_h = max_height_rows * (dims.width / dims.height) / aspect
-  if w_from_h <= max_width_cells then
-    local width_cells = math.max(1, math.min(max_width_cells, math.floor(w_from_h + 0.5)))
-    return width_cells, math.max(1, max_height_rows), "height"
+  local cols_needed = math.ceil(w_from_h)
+  if cols_needed <= max_width_cells then
+    return math.max(1, cols_needed), math.max(1, max_height_rows), "height"
   end
   local width_cells = math.max(1, max_width_cells)
-  local height_rows = math.max(1, math.min(max_height_rows, math.floor(width_cells * (dims.height / dims.width) * aspect + 0.5)))
+  local height_rows = math.max(1, math.min(max_height_rows, math.ceil(width_cells * (dims.height / dims.width) * aspect)))
   return width_cells, height_rows, "width"
 end
 
@@ -568,7 +595,7 @@ function M.setup(config)
   vim.api.nvim_create_autocmd("VimResized", {
     group = M.augroup,
     callback = function()
-      query_cell_aspect()
+      refresh_cell_aspect()
       if M.cache.popup then
         rerender_popup()
       else
@@ -577,7 +604,7 @@ function M.setup(config)
     end,
   })
 
-  query_cell_aspect()
+  refresh_cell_aspect()
 
   vim.api.nvim_create_autocmd("VimLeavePre", {
     group = M.augroup,

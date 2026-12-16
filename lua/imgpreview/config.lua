@@ -1,7 +1,7 @@
 local M = {}
 
 M.defaults = {
-  cell_width_to_height_ratio = 0.5,
+  cell_width_to_height_ratio = nil, -- auto-detected via TIOCGWINSZ when nil (fallback 0.5)
   inline = {
     max_width_cells = 40,
     max_height_rows = 18,

@@ -10,22 +10,11 @@ Preview local image files inside Neovim using the Kitty graphics protocol.
 
 ## Requirements
 
-- A terminal with Kitty graphics protocol support
+- Neovim 0.13+ (uses the experimental `vim.ui.img` API)
+- A terminal with Kitty graphics protocol support (Kitty, Ghostty, WezTerm, ...). Check with `:checkhealth vim.health`
+- For non-PNG images: ImageMagick (`magick`/`convert`), or `sips` on macOS
 
-Currently detected terminal setups include:
-
-- Kitty
-- Ghostty
-- WezTerm
-- tmux running inside Kitty, Ghostty, or WezTerm
-
-For tmux, passthrough must be enabled:
-
-```tmux
-set -g allow-passthrough on
-```
-
-If your terminal supports the protocol but is not detected automatically, you can set `force_terminal_support = true`.
+Images are sent through Nvim's UI connection, so previews also work over `:connect ssh://...` sessions.
 
 ## Installation
 
@@ -79,9 +68,6 @@ Default configuration:
 ```lua
 require("imgpreview").setup({
   cell_width_to_height_ratio = 0.5,
-  transport = "file",
-  warn_on_unsupported_terminal = true,
-  force_terminal_support = nil,
   inline = {
     max_width_cells = 40,
     max_height_rows = 18,
@@ -117,9 +103,6 @@ Option reference:
 | Option | Type | Description |
 | --- | --- | --- |
 | `cell_width_to_height_ratio` | `number` | Controls aspect-ratio correction from terminal cells to image pixels. Increase it if previews look too tall, decrease it if they look too short. |
-| `transport` | `"file"` | Kitty graphics transport mode. Current implementation only uses file transport. |
-| `warn_on_unsupported_terminal` | `boolean` | Shows a warning once when the current terminal does not appear to support the Kitty graphics protocol. |
-| `force_terminal_support` | `boolean \| nil` | Overrides terminal detection. Set to `true` to force-enable rendering, `false` to force-disable it, or `nil` to use auto-detection. |
 | `inline.max_width_cells` | `integer` | Maximum inline preview width in terminal cells. |
 | `inline.max_height_rows` | `integer` | Maximum inline preview height in terminal rows. |
 | `inline.min_width_cells` | `integer` | Minimum inline preview width in terminal cells. |

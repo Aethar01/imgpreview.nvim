@@ -1,12 +1,11 @@
 local image = require("imgpreview.image")
-local protocol = require("imgpreview.protocol")
+local png = require("imgpreview.png")
 
 local M = {
   ns = vim.api.nvim_create_namespace("imgpreview.nvim"),
   augroup = vim.api.nvim_create_augroup("ImgPreview", { clear = true }),
   config = nil,
   cache = {
-    images = {},
     inline = nil,
     popup = nil,
     render_serial = 0,
@@ -51,25 +50,25 @@ local function source_window_ready(bufnr, winid)
     and vim.api.nvim_win_get_buf(winid) == bufnr
 end
 
-local function preview_size(path, max_width_cells, max_height_rows)
-  local dims = image.dimensions(path) or { width = 1, height = 1 }
+local function preview_size(data, max_width_cells, max_height_rows)
+  local dims = png.dimensions(data)
   local width_cells = math.max(M.config.inline.min_width_cells, math.min(max_width_cells, dims.width))
   local height_rows = math.ceil((dims.height / dims.width) * width_cells * M.config.cell_width_to_height_ratio)
   height_rows = math.max(1, math.min(max_height_rows, height_rows))
   return width_cells, height_rows
 end
 
-local function ensure_image(path)
-  local cached = M.cache.images[path]
-  if cached then
-    return cached
-  end
-
-  cached = {
-    image_id = protocol.next_image_id_value(),
-  }
-  M.cache.images[path] = cached
-  return cached
+-- Loads {match}'s image as PNG, then calls {fn}(data) if the render is still current.
+local function with_png(match, fn)
+  local serial = M.cache.render_serial
+  png.load(match.path, function(data, err)
+    if not data then
+      return vim.notify("imgpreview.nvim: " .. err, vim.log.levels.WARN)
+    end
+    if M.cache.render_serial == serial then
+      fn(data)
+    end
+  end)
 end
 
 local function blank_lines(rows, cols)
@@ -90,12 +89,14 @@ local function clear_inline()
   if not inline then
     return
   end
+  M.cache.inline = nil -- before closing windows: their autocmds re-enter clear_all
 
-  protocol.delete_placement(inline.image_id, inline.placement_id)
+  if inline.id then
+    vim.ui.img.del(inline.id)
+  end
   if vim.api.nvim_buf_is_valid(inline.bufnr) then
     vim.api.nvim_buf_clear_namespace(inline.bufnr, M.ns, 0, -1)
   end
-  M.cache.inline = nil
   schedule_redraw()
 end
 
@@ -104,15 +105,17 @@ local function clear_popup()
   if not popup then
     return
   end
+  M.cache.popup = nil -- before closing windows: their autocmds re-enter clear_all
 
-  protocol.delete_placement(popup.image_id, popup.placement_id)
+  if popup.id then
+    vim.ui.img.del(popup.id)
+  end
   if popup.win and vim.api.nvim_win_is_valid(popup.win) then
     vim.api.nvim_win_close(popup.win, true)
   end
   if popup.buf and vim.api.nvim_buf_is_valid(popup.buf) then
     vim.api.nvim_buf_delete(popup.buf, { force = true })
   end
-  M.cache.popup = nil
   schedule_redraw()
 end
 
@@ -152,8 +155,8 @@ local function current_match_still_hovered(bufnr, expected_match)
   return same_match(expected_match, hovered_match(bufnr))
 end
 
-local function place_image(cached, path, placement_id, row, col, width_cells, height_rows, z_index)
-  protocol.transmit_and_place_file(cached.image_id, placement_id, path, row, col, width_cells, height_rows, 1, z_index)
+local function place_image(data, row, col, width_cells, height_rows, z_index)
+  return vim.ui.img.set(data, { row = row, col = col, width = width_cells, height = height_rows, zindex = z_index })
 end
 
 local function validate_render_source(bufnr, winid, match)
@@ -164,8 +167,8 @@ local function validate_render_source(bufnr, winid, match)
   return current_match_still_hovered(bufnr, match)
 end
 
-local function render_inline_match(match, bufnr, winid)
-  if not match or not protocol.is_supported_terminal() then
+local function render_inline_match(match, bufnr, winid, data)
+  if not match then
     return
   end
 
@@ -180,9 +183,7 @@ local function render_inline_match(match, bufnr, winid)
 
   clear_all()
 
-  local cached = ensure_image(match.path)
-  local width_cells, height_rows = preview_size(match.path, M.config.inline.max_width_cells, M.config.inline.max_height_rows)
-  local placement_id = protocol.next_placement_id_value()
+  local width_cells, height_rows = preview_size(data, M.config.inline.max_width_cells, M.config.inline.max_height_rows)
   local prefix = vim.api.nvim_buf_get_text(bufnr, match.lnum - 1, 0, match.lnum - 1, match.start_col, {})[1] or ""
   local screen_col = info.wincol + info.textoff + vim.fn.strdisplaywidth(prefix) + 1 + M.config.inline.gutter_padding
   local screen_row = info.winrow + (match.lnum - info.topline) + 1 + M.config.inline.top_padding_rows
@@ -198,8 +199,7 @@ local function render_inline_match(match, bufnr, winid)
   M.cache.inline = {
     bufnr = bufnr,
     winid = winid,
-    image_id = cached.image_id,
-    placement_id = placement_id,
+    data = data,
     match = vim.deepcopy(match),
   }
 
@@ -212,7 +212,7 @@ local function render_inline_match(match, bufnr, winid)
     end
 
     vim.cmd("redraw")
-    place_image(cached, match.path, placement_id, screen_row, screen_col, width_cells, height_rows, -1)
+    M.cache.inline.id = place_image(data, screen_row, screen_col, width_cells, height_rows, -1)
   end)
 end
 
@@ -225,10 +225,7 @@ function M.render_hovered_inline()
     return
   end
 
-  protocol.ensure_supported(function(supported)
-    if not supported then
-      return
-    end
+  with_png(match, function(data)
     if not validate_render_source(bufnr, winid, match) then
       return
     end
@@ -239,7 +236,7 @@ function M.render_hovered_inline()
       return
     end
 
-    render_inline_match(match, bufnr, winid)
+    render_inline_match(match, bufnr, winid, data)
   end)
 end
 
@@ -393,18 +390,14 @@ function M.render_hovered_popup()
     return
   end
 
-  protocol.ensure_supported(function(supported)
-    if not supported then
-      return
-    end
+  with_png(match, function(data)
     if not validate_render_source(bufnr, winid, match) then
       return
     end
 
     clear_all()
 
-    local cached = ensure_image(match.path)
-    local width_cells, height_rows = preview_size(match.path, M.config.popup.max_width_cells, M.config.popup.max_height_rows)
+    local width_cells, height_rows = preview_size(data, M.config.popup.max_width_cells, M.config.popup.max_height_rows)
     width_cells = math.max(width_cells, M.config.popup.min_width_cells)
 
     local row, col, border_pad, popup_width, popup_height = popup_geometry(width_cells, height_rows, winid, match)
@@ -425,14 +418,12 @@ function M.render_hovered_popup()
     })
 
     local pos = vim.fn.win_screenpos(popup_win)
-    local placement_id = protocol.next_placement_id_value()
-    place_image(cached, match.path, placement_id, pos[1] + border_pad, pos[2] + border_pad, popup_width, popup_height, 1)
+    local id = place_image(data, pos[1] + border_pad, pos[2] + border_pad, popup_width, popup_height, 1)
 
     M.cache.popup = {
       buf = popup_buf,
       win = popup_win,
-      image_id = cached.image_id,
-      placement_id = placement_id,
+      id = id,
       match = vim.deepcopy(match),
       source_bufnr = bufnr,
       source_winid = winid,
@@ -450,10 +441,11 @@ local function rerender_inline()
   local match = vim.deepcopy(inline.match)
   local bufnr = inline.bufnr
   local winid = inline.winid
+  local data = inline.data
   clear_all()
 
   vim.schedule(function()
-    render_inline_match(match, bufnr, winid)
+    render_inline_match(match, bufnr, winid, data)
   end)
 end
 
@@ -487,10 +479,6 @@ end
 
 function M.setup(config)
   M.config = config
-  protocol.setup({
-    warn_on_unsupported_terminal = config.warn_on_unsupported_terminal,
-    force_terminal_support = config.force_terminal_support,
-  })
 
   vim.api.nvim_create_autocmd({
     "CursorMoved",

@@ -2,9 +2,6 @@ local M = {}
 
 M.defaults = {
   cell_width_to_height_ratio = 0.5,
-  transport = "file",
-  warn_on_unsupported_terminal = true,
-  force_terminal_support = nil,
   inline = {
     max_width_cells = 40,
     max_height_rows = 18,

@@ -38,21 +38,16 @@ end
 
 function M.debug_show(path)
   ensure_setup()
-  local protocol = require("imgpreview.protocol")
-  protocol.ensure_supported(function(supported)
-    if not supported then
-      return
+  local resolved = require("imgpreview.image").resolve_path(vim.api.nvim_get_current_buf(), path)
+  if not resolved then
+    vim.notify("Could not resolve image path: " .. path, vim.log.levels.ERROR)
+    return
+  end
+  require("imgpreview.png").load(resolved, function(data, err)
+    if not data then
+      return vim.notify("imgpreview.nvim: " .. err, vim.log.levels.ERROR)
     end
-
-    local resolved = require("imgpreview.image").resolve_path(vim.api.nvim_get_current_buf(), path)
-    if not resolved then
-      vim.notify("Could not resolve image path: " .. path, vim.log.levels.ERROR)
-      return
-    end
-
-    local image_id = protocol.next_image_id_value()
-    local placement_id = protocol.next_placement_id_value()
-    protocol.transmit_and_place_file(image_id, placement_id, resolved, 3, 3, 30, 12, 1, 1)
+    vim.ui.img.set(data, { row = 3, col = 3, width = 30, height = 12 })
   end)
 end
 

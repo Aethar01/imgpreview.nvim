@@ -51,12 +51,49 @@ local function source_window_ready(bufnr, winid)
     and vim.api.nvim_win_get_buf(winid) == bufnr
 end
 
+local cell_aspect = nil
+
+local function current_cell_aspect()
+  return cell_aspect or M.config.cell_width_to_height_ratio or 0.5
+end
+
+local function query_cell_aspect()
+  if not vim.tty or type(vim.tty.request) ~= "function" then
+    return
+  end
+  local has_tty = false
+  for _, ui in ipairs(vim.api.nvim_list_uis()) do
+    if ui.stdout_tty then
+      has_tty = true
+      break
+    end
+  end
+  if not has_tty then
+    return
+  end
+  vim.tty.request("\027[16t", { timeout = 300 }, function(resp)
+    local ch, cw = resp:match("^\027%[6;(%d+);(%d+)t$")
+    if ch and cw then
+      local h, w = tonumber(ch), tonumber(cw)
+      if h and w and h > 0 and w > 0 then
+        cell_aspect = w / h
+      end
+      return true
+    end
+  end)
+end
+
 local function preview_size(data, max_width_cells, max_height_rows)
   local dims = png.dimensions(data)
-  local width_cells = math.max(M.config.inline.min_width_cells, math.min(max_width_cells, dims.width))
-  local height_rows = math.ceil((dims.height / dims.width) * width_cells * M.config.cell_width_to_height_ratio)
-  height_rows = math.max(1, math.min(max_height_rows, height_rows))
-  return width_cells, height_rows
+  local aspect = current_cell_aspect()
+  local w_from_h = max_height_rows * (dims.width / dims.height) / aspect
+  if w_from_h <= max_width_cells then
+    local width_cells = math.max(1, math.min(max_width_cells, math.floor(w_from_h + 0.5)))
+    return width_cells, math.max(1, max_height_rows), "height"
+  end
+  local width_cells = math.max(1, max_width_cells)
+  local height_rows = math.max(1, math.min(max_height_rows, math.floor(width_cells * (dims.height / dims.width) * aspect + 0.5)))
+  return width_cells, height_rows, "width"
 end
 
 -- Loads {match}'s image as PNG, then calls {fn}(data) if the render is still current.
@@ -156,8 +193,14 @@ local function current_match_still_hovered(bufnr, expected_match)
   return same_match(expected_match, hovered_match(bufnr))
 end
 
-local function place_image(data, row, col, width_cells, height_rows, z_index)
-  return vim.ui.img.set(data, { row = row, col = col, width = width_cells, height = height_rows, zindex = z_index })
+local function place_image(data, row, col, width_cells, height_rows, z_index, constrain_by)
+  local opts = { row = row, col = col, zindex = z_index }
+  if constrain_by == "height" then
+    opts.height = height_rows
+  else
+    opts.width = width_cells
+  end
+  return vim.ui.img.set(data, opts)
 end
 
 local function validate_render_source(bufnr, winid, match)
@@ -184,7 +227,7 @@ local function render_inline_match(match, bufnr, winid, data)
 
   clear_all()
 
-  local width_cells, height_rows = preview_size(data, M.config.inline.max_width_cells, M.config.inline.max_height_rows)
+  local width_cells, height_rows, constrain_by = preview_size(data, M.config.inline.max_width_cells, M.config.inline.max_height_rows)
   local prefix = vim.api.nvim_buf_get_text(bufnr, match.lnum - 1, 0, match.lnum - 1, match.start_col, {})[1] or ""
   local fallback_col = info.wincol + info.textoff + vim.fn.strdisplaywidth(prefix) + 1 + M.config.inline.gutter_padding
   local fallback_row = info.winrow + (match.lnum - info.topline) + 1 + M.config.inline.top_padding_rows
@@ -222,7 +265,7 @@ local function render_inline_match(match, bufnr, winid, data)
     local sp = vim.fn.screenpos(winid, match.lnum, match.start_col + 1)
     local screen_row = (sp and sp.row > 0) and (sp.row + 1 + M.config.inline.top_padding_rows) or fallback_row
     local screen_col = (sp and sp.col > 0) and (sp.col + M.config.inline.gutter_padding) or fallback_col
-    M.cache.inline.id = place_image(data, screen_row, screen_col, width_cells, height_rows, 1)
+    M.cache.inline.id = place_image(data, screen_row, screen_col, width_cells, height_rows, 1, constrain_by)
   end)
 end
 
@@ -409,10 +452,12 @@ function M.render_hovered_popup()
 
     clear_all()
 
-    local width_cells, height_rows = preview_size(data, M.config.popup.max_width_cells, M.config.popup.max_height_rows)
-    width_cells = math.max(width_cells, M.config.popup.min_width_cells)
+    local width_cells, height_rows, constrain_by = preview_size(data, M.config.popup.max_width_cells, M.config.popup.max_height_rows)
 
     local row, col, border_pad, popup_width, popup_height = popup_geometry(width_cells, height_rows, winid, match)
+    if popup_width < width_cells then
+      constrain_by = "width"
+    end
 
     local popup_buf = vim.api.nvim_create_buf(false, true)
     vim.bo[popup_buf].bufhidden = "wipe"
@@ -437,7 +482,7 @@ function M.render_hovered_popup()
     local pos = vim.fn.win_screenpos(popup_win)
     local img_row = (sp and sp.row > 0) and sp.row or (pos[1] + border_pad)
     local img_col = (sp and sp.col > 0) and sp.col or (pos[2] + border_pad)
-    local id = place_image(data, img_row, img_col, popup_width, popup_height, 1)
+    local id = place_image(data, img_row, img_col, popup_width, popup_height, 1, constrain_by)
 
     M.cache.popup = {
       buf = popup_buf,
@@ -523,6 +568,7 @@ function M.setup(config)
   vim.api.nvim_create_autocmd("VimResized", {
     group = M.augroup,
     callback = function()
+      query_cell_aspect()
       if M.cache.popup then
         rerender_popup()
       else
@@ -530,6 +576,8 @@ function M.setup(config)
       end
     end,
   })
+
+  query_cell_aspect()
 
   vim.api.nvim_create_autocmd("VimLeavePre", {
     group = M.augroup,

@@ -39,7 +39,13 @@ function M.resolve_path(bufnr, candidate)
   if candidate:sub(1, 2) == "~/" then
     candidate = vim.fn.expand(candidate)
   elseif not candidate:match("^/") then
-    local base = vim.fs.dirname(vim.api.nvim_buf_get_name(bufnr))
+    local base
+    if vim.bo[bufnr].filetype == "oil" then
+      local ok, oil = pcall(require, "oil")
+      base = ok and oil.get_current_dir(bufnr) or nil
+    else
+      base = vim.fs.dirname(vim.api.nvim_buf_get_name(bufnr))
+    end
     if not base or base == "" then
       base = uv.cwd()
     end
@@ -63,6 +69,31 @@ function M.has_supported_extension(path, config)
 end
 
 function M.scan_line(bufnr, line, lnum, config)
+  if vim.bo[bufnr].filetype == "oil" then
+    local ok, oil = pcall(require, "oil")
+    if ok then
+      local dir = oil.get_current_dir(bufnr)
+      local entry = dir and oil.get_entry_on_line(bufnr, lnum)
+      if entry and entry.type ~= "directory" then
+        local path = vim.fs.normalize(dir .. "/" .. entry.name)
+        local stat = uv.fs_stat(path)
+        if stat and stat.type == "file" and M.has_supported_extension(path, config) then
+          local s = line:find(entry.name, 1, true)
+          return {
+            {
+              path = path,
+              lnum = lnum,
+              start_col = s and (s - 1) or 0,
+              end_col = #line,
+              whole_line = true,
+            },
+          }
+        end
+      end
+    end
+    return {}
+  end
+
   local matches = {}
   local seen = {}
 

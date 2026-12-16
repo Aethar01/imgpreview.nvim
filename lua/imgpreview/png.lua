@@ -1,22 +1,41 @@
 -- Loads an image as PNG bytes for vim.ui.img, converting other formats if needed.
 local M = {}
 
----@type table<string, { mtime: integer, data: string }>
+local uv = vim.uv or vim.loop
+
+local PNG_SIG = "\137PNG\r\n\26\n"
+local MAX_RAW_PNG_BYTES = 512 * 1024
+local MAX_THUMB_PX = 1024
+
+---@type table<string, { mtime: integer, size: integer, data: string }>
 local cache = {}
 
 local function is_png(data)
-  return data:sub(1, 8) == "\137PNG\r\n\26\n"
+  return data:sub(1, 8) == PNG_SIG
+end
+
+local function has_png_signature(path)
+  local fd = uv.fs_open(path, "r", 438)
+  if not fd then
+    return false
+  end
+  local head = uv.fs_read(fd, 8, 0)
+  uv.fs_close(fd)
+  return head == PNG_SIG
 end
 
 ---@return string[]? cmd that converts {path} to PNG
 ---@return string? out file the PNG is written to (nil: stdout)
-local function converter(path)
+local function converter(path, downscale)
   if vim.fn.executable("magick") == 1 then
-    return { "magick", path .. "[0]", "png:-" }
+    return { "magick", path .. "[0]", "-auto-orient", "-thumbnail", MAX_THUMB_PX .. "x" .. MAX_THUMB_PX .. ">", "png:-" }
   elseif vim.fn.executable("convert") == 1 then
-    return { "convert", path .. "[0]", "png:-" }
+    return { "convert", path .. "[0]", "-auto-orient", "-thumbnail", MAX_THUMB_PX .. "x" .. MAX_THUMB_PX .. ">", "png:-" }
   elseif vim.fn.executable("sips") == 1 then -- macOS built-in; can't write to stdout
     local out = vim.fn.tempname() .. ".png"
+    if downscale then
+      return { "sips", "-Z", tostring(MAX_THUMB_PX), "-s", "format", "png", path, "--out", out }, out
+    end
     return { "sips", "-s", "format", "png", path, "--out", out }, out
   end
 end
@@ -35,34 +54,47 @@ end
 ---@param path string
 ---@param callback fun(data: string?, err: string?)
 function M.load(path, callback)
-  local stat = vim.uv.fs_stat(path)
+  local stat = uv.fs_stat(path)
   if not stat then
     return vim.schedule_wrap(callback)(nil, "cannot read " .. path)
   end
+  local mtime = stat.mtime and stat.mtime.sec or 0
   local cached = cache[path]
-  if cached and cached.mtime == stat.mtime.sec then
+  if cached and cached.mtime == mtime and cached.size == stat.size then
     return vim.schedule_wrap(callback)(cached.data)
   end
 
   local function done(data)
-    cache[path] = { mtime = stat.mtime.sec, data = data }
+    cache[path] = { mtime = mtime, size = stat.size, data = data }
     callback(data)
   end
 
-  local data = vim.fn.readblob(path)
-  if is_png(data) then
-    return vim.schedule(function() done(data) end)
+  local cmd, out = converter(path, stat.size > MAX_RAW_PNG_BYTES)
+  if has_png_signature(path) and (stat.size <= MAX_RAW_PNG_BYTES or not cmd) then
+    return uv.fs_open(path, "r", 438, function(open_err, fd)
+      if open_err or not fd then
+        return vim.schedule(function() callback(nil, open_err or ("cannot read " .. path)) end)
+      end
+      uv.fs_read(fd, stat.size, 0, function(read_err, data)
+        uv.fs_close(fd, function() end)
+        vim.schedule(function()
+          if read_err or not data or not is_png(data) then
+            return callback(nil, read_err or ("cannot read " .. path))
+          end
+          done(data)
+        end)
+      end)
+    end)
   end
 
-  local cmd, out = converter(path)
   if not cmd then
     return vim.schedule_wrap(callback)(nil, "install ImageMagick to preview non-PNG images")
   end
   vim.system(cmd, { text = false }, vim.schedule_wrap(function(obj)
     local png = obj.stdout
     if out then
-      png = vim.uv.fs_stat(out) and vim.fn.readblob(out) or nil
-      vim.uv.fs_unlink(out)
+      png = uv.fs_stat(out) and vim.fn.readblob(out) or nil
+      uv.fs_unlink(out)
     end
     if obj.code ~= 0 or not png or not is_png(png) then
       return callback(nil, "failed to convert " .. path .. ": " .. vim.trim(obj.stderr or ""))

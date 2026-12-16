@@ -13,9 +13,10 @@ local M = {
 }
 
 local function schedule_redraw()
+  local serial = M.cache.render_serial
   vim.schedule(function()
     vim.schedule(function()
-      if vim.api.nvim_get_mode().mode ~= "c" then
+      if M.cache.render_serial == serial and vim.api.nvim_get_mode().mode ~= "c" then
         pcall(vim.cmd, "redraw!")
       end
     end)
@@ -132,7 +133,7 @@ local function hovered_match(bufnr)
   local line = vim.api.nvim_get_current_line()
 
   for _, match in ipairs(image.scan_line(bufnr, line, lnum, M.config)) do
-    if col >= match.start_col and col <= match.end_col then
+    if match.whole_line or (col >= match.start_col and col <= match.end_col) then
       return match
     end
   end
@@ -185,8 +186,8 @@ local function render_inline_match(match, bufnr, winid, data)
 
   local width_cells, height_rows = preview_size(data, M.config.inline.max_width_cells, M.config.inline.max_height_rows)
   local prefix = vim.api.nvim_buf_get_text(bufnr, match.lnum - 1, 0, match.lnum - 1, match.start_col, {})[1] or ""
-  local screen_col = info.wincol + info.textoff + vim.fn.strdisplaywidth(prefix) + 1 + M.config.inline.gutter_padding
-  local screen_row = info.winrow + (match.lnum - info.topline) + 1 + M.config.inline.top_padding_rows
+  local fallback_col = info.wincol + info.textoff + vim.fn.strdisplaywidth(prefix) + 1 + M.config.inline.gutter_padding
+  local fallback_row = info.winrow + (match.lnum - info.topline) + 1 + M.config.inline.top_padding_rows
   local render_serial = M.cache.render_serial + 1
   M.cache.render_serial = render_serial
 
@@ -204,15 +205,24 @@ local function render_inline_match(match, bufnr, winid, data)
   }
 
   vim.schedule(function()
-    if M.cache.render_serial ~= render_serial then
+    if M.cache.render_serial ~= render_serial or not M.cache.inline then
       return
     end
     if not vim.api.nvim_buf_is_valid(bufnr) or not vim.api.nvim_win_is_valid(winid) then
       return
     end
 
+    M._redrawing = true
     vim.cmd("redraw")
-    M.cache.inline.id = place_image(data, screen_row, screen_col, width_cells, height_rows, -1)
+    M._redrawing = false
+    if M.cache.render_serial ~= render_serial or not M.cache.inline then
+      return
+    end
+
+    local sp = vim.fn.screenpos(winid, match.lnum, match.start_col + 1)
+    local screen_row = (sp and sp.row > 0) and (sp.row + 1 + M.config.inline.top_padding_rows) or fallback_row
+    local screen_col = (sp and sp.col > 0) and (sp.col + M.config.inline.gutter_padding) or fallback_col
+    M.cache.inline.id = place_image(data, screen_row, screen_col, width_cells, height_rows, 1)
   end)
 end
 
@@ -334,11 +344,13 @@ local function popup_geometry(width_cells, height_rows, winid, match)
       local before = line:sub(1, match.start_col)
       local within = line:sub(match.start_col + 1, match.end_col)
       local before_cursor = line:sub(1, cursor[2])
-      local source_row = info.winrow + (match.lnum - info.topline) - 1
-      local source_col = info.wincol + info.textoff + vim.fn.strdisplaywidth(before)
+      local sp_start = vim.fn.screenpos(winid, match.lnum, match.start_col + 1)
+      local sp_cur = vim.fn.screenpos(winid, cursor[1], cursor[2] + 1)
+      local source_row = (sp_start and sp_start.row > 0) and (sp_start.row - 1) or (info.winrow + (match.lnum - info.topline) - 1)
+      local source_col = (sp_start and sp_start.col > 0) and sp_start.col or (info.wincol + info.textoff + vim.fn.strdisplaywidth(before))
       local source_width = math.max(1, vim.fn.strdisplaywidth(within))
       local source_end_col = source_col + source_width - 1
-      local cursor_col = info.wincol + info.textoff + vim.fn.strdisplaywidth(before_cursor)
+      local cursor_col = (sp_cur and sp_cur.col > 0) and sp_cur.col or (info.wincol + info.textoff + vim.fn.strdisplaywidth(before_cursor))
 
       local anchor = M.config.popup.cursor_anchor or "bottom-left"
       local row, col, fitted_width, fitted_height = fit_popup_near_cursor(
@@ -417,8 +429,15 @@ function M.render_hovered_popup()
       focusable = false,
     })
 
+    M._redrawing = true
+    vim.cmd("redraw")
+    M._redrawing = false
+
+    local sp = vim.fn.screenpos(popup_win, 1, 1)
     local pos = vim.fn.win_screenpos(popup_win)
-    local id = place_image(data, pos[1] + border_pad, pos[2] + border_pad, popup_width, popup_height, 1)
+    local img_row = (sp and sp.row > 0) and sp.row or (pos[1] + border_pad)
+    local img_col = (sp and sp.col > 0) and sp.col or (pos[2] + border_pad)
+    local id = place_image(data, img_row, img_col, popup_width, popup_height, 1)
 
     M.cache.popup = {
       buf = popup_buf,
@@ -466,7 +485,7 @@ local function rerender_popup()
       return
     end
     local current = vim.api.nvim_win_get_cursor(winid)
-    if current[1] ~= match.lnum or current[2] < match.start_col or current[2] > match.end_col then
+    if current[1] ~= match.lnum or (not match.whole_line and (current[2] < match.start_col or current[2] > match.end_col)) then
       return
     end
     M.render_hovered_popup()
@@ -494,6 +513,9 @@ function M.setup(config)
   }, {
     group = M.augroup,
     callback = function()
+      if M._redrawing then
+        return
+      end
       clear_all()
     end,
   })
@@ -512,6 +534,9 @@ function M.setup(config)
   vim.api.nvim_create_autocmd("VimLeavePre", {
     group = M.augroup,
     callback = function()
+      if M._redrawing then
+        return
+      end
       clear_all()
     end,
   })
